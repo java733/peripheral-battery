@@ -184,7 +184,11 @@ internal static class Receiver
                 report[2] = 3;
                 report[3] = 7;
                 report[4] = 0x80;
-                if (!HidD_SetFeature(handle, report, report.Length)) return null;
+                if (!HidD_SetFeature(handle, report, report.Length))
+                {
+                    System.Threading.Thread.Sleep(65);
+                    continue;
+                }
                 System.Threading.Thread.Sleep(65);
                 Array.Clear(report, 0, report.Length);
                 if (!HidD_GetFeature(handle, report, report.Length)) continue;
@@ -229,25 +233,16 @@ internal static class Receiver
                         ? System.Text.Encoding.UTF8.GetString(nameReply, 7, Math.Min(nameReply[6], nameReply.Length - 7))
                         : "Logi Bolt · 设备 " + slot;
                     int kind = pair == null ? 0 : pair[5] & 15;
-                    int? percent = null;
-                    string status = "电量不可用";
-                    byte[] feature = Query(channels, slot, 0, 0, 0x10, 0x04);
-                    if (feature != null && feature[4] != 0)
+                    string id = path + ":" + slot;
+                    string kindName = kind == 1 ? "键盘" : kind == 2 ? "鼠标" : "设备";
+                    name = name.TrimEnd('\0');
+                    Reading reading = ReadBoltBattery(channels, slot, id, name, kindName);
+                    if (!reading.Valid && pair != null)
                     {
-                        byte[] caps = Query(channels, slot, feature[4], 0);
-                        byte[] battery = Query(channels, slot, feature[4], 0x10);
-                        if (caps != null && battery != null)
-                        {
-                            if ((caps[5] & 2) != 0 && battery[4] <= 100) percent = battery[4];
-                            else if ((battery[5] & 1) != 0) status = "极低";
-                            else if ((battery[5] & 2) != 0) status = "低";
-                            else if ((battery[5] & 4) != 0) status = "正常";
-                            else if ((battery[5] & 8) != 0) status = "满";
-                        }
+                        System.Threading.Thread.Sleep(250);
+                        reading = ReadBoltBattery(channels, slot, id, name, kindName);
                     }
-                    if (pair != null || percent.HasValue || status != "电量不可用")
-                        readings.Add(new Reading(path + ":" + slot, name.TrimEnd('\0'), "USB 接收器",
-                            kind == 1 ? "键盘" : kind == 2 ? "鼠标" : "设备", percent, status));
+                    if (pair != null || reading.Valid) readings.Add(reading);
                 }
             }
         }
@@ -257,5 +252,26 @@ internal static class Receiver
         if (readings.Count == 0)
             readings.Add(new Reading(path, "Logi Bolt", "USB 接收器", "设备", null, "电量不可用"));
         return readings;
+    }
+
+    private static Reading ReadBoltBattery(Channel[] channels, byte slot, string id, string name, string kind)
+    {
+        int? percent = null;
+        string status = "电量不可用";
+        byte[] feature = Query(channels, slot, 0, 0, 0x10, 0x04);
+        if (feature != null && feature[4] != 0)
+        {
+            byte[] caps = Query(channels, slot, feature[4], 0);
+            byte[] battery = Query(channels, slot, feature[4], 0x10);
+            if (caps != null && battery != null)
+            {
+                if ((caps[5] & 2) != 0 && battery[4] <= 100) percent = battery[4];
+                else if ((battery[5] & 1) != 0) status = "极低";
+                else if ((battery[5] & 2) != 0) status = "低";
+                else if ((battery[5] & 4) != 0) status = "正常";
+                else if ((battery[5] & 8) != 0) status = "满";
+            }
+        }
+        return new Reading(id, name, "USB 接收器", kind, percent, status);
     }
 }
