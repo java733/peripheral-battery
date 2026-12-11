@@ -107,6 +107,7 @@ internal static class Program
 
 internal sealed class BatteryTray : IDisposable
 {
+    private static readonly int[] RefreshIntervals = { 1, 2, 5, 10, 15, 30, 60 };
     private const string Preferences = @"Software\PeripheralBattery";
     private const string Startup = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private readonly Forms.NotifyIcon tray;
@@ -118,6 +119,7 @@ internal sealed class BatteryTray : IDisposable
     private List<Reading> devices = new List<Reading>();
     private bool refreshing, settings, alerts, autostart, failed;
     private int threshold;
+    private int refreshMinutes;
     private DateTime? updated;
     private Brush surface, card, ink, muted, border, accent, warning;
     private Forms.Screen screen;
@@ -128,6 +130,9 @@ internal sealed class BatteryTray : IDisposable
         {
             alerts = key == null || Convert.ToInt32(key.GetValue("Alerts", 1)) != 0;
             threshold = key == null ? 20 : Math.Max(5, Math.Min(50, Convert.ToInt32(key.GetValue("Threshold", 20))));
+            int savedInterval;
+            refreshMinutes = key != null && int.TryParse(Convert.ToString(key.GetValue("RefreshMinutes")), out savedInterval)
+                && RefreshIntervals.Contains(savedInterval) ? savedInterval : 5;
         }
         using (var key = Registry.CurrentUser.OpenSubKey(Startup))
             autostart = key != null && key.GetValue("PeripheralBattery") != null;
@@ -155,7 +160,7 @@ internal sealed class BatteryTray : IDisposable
             if (e.Button != Forms.MouseButtons.Left) return;
             if (panel.IsVisible) panel.Hide(); else Show();
         };
-        timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+        timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(refreshMinutes) };
         timer.Tick += async delegate { await Refresh(); };
         timer.Start();
         panel.Dispatcher.BeginInvoke(new Action(async delegate { await Refresh(); }));
@@ -377,6 +382,20 @@ internal sealed class BatteryTray : IDisposable
         var limit = Row(Text("提醒阈值 (%)", 14, ink), selector);
         limit.Margin = new Thickness(0, 8, 0, 14);
         rows.Children.Add(limit);
+        var interval = new ComboBox { ItemsSource = RefreshIntervals, SelectedItem = refreshMinutes, MinWidth = 60 };
+        AutomationProperties.SetName(interval, "自动刷新间隔（分钟）");
+        interval.SelectionChanged += delegate
+        {
+            if (!(interval.SelectedItem is int)) return;
+            refreshMinutes = (int)interval.SelectedItem;
+            timer.Stop();
+            timer.Interval = TimeSpan.FromMinutes(refreshMinutes);
+            timer.Start();
+            Save();
+        };
+        var refresh = Row(Text("自动刷新间隔（分钟）", 14, ink), interval);
+        refresh.Margin = new Thickness(0, 0, 0, 14);
+        rows.Children.Add(refresh);
         AddToggle(rows, "开机启动", autostart, value =>
         {
             using (var key = Registry.CurrentUser.CreateSubKey(Startup))
@@ -399,7 +418,11 @@ internal sealed class BatteryTray : IDisposable
     private void Save()
     {
         using (var key = Registry.CurrentUser.CreateSubKey(Preferences))
-        { key.SetValue("Alerts", alerts ? 1 : 0); key.SetValue("Threshold", threshold); }
+        {
+            key.SetValue("Alerts", alerts ? 1 : 0);
+            key.SetValue("Threshold", threshold);
+            key.SetValue("RefreshMinutes", refreshMinutes);
+        }
     }
 
     public void Dispose()
