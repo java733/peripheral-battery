@@ -262,21 +262,39 @@ internal sealed class BatteryTray : IDisposable
 
     private static Icon DrawBattery(int? percent, bool low, bool dark)
     {
-        using (var bitmap = new Bitmap(32, 32))
+        int size = Forms.SystemInformation.SmallIconSize.Width;
+        using (var bitmap = new Bitmap(size, size))
         using (var graphics = Graphics.FromImage(bitmap))
-        using (var outline = new System.Drawing.Pen(dark ? System.Drawing.Color.FromArgb(235, 243, 241)
-            : System.Drawing.Color.FromArgb(39, 54, 54), 2.5f))
+        using (var shape = new System.Drawing.SolidBrush(dark
+            ? System.Drawing.Color.FromArgb(240, 243, 242) : System.Drawing.Color.FromArgb(49, 58, 57)))
         using (var fill = new System.Drawing.SolidBrush(low
-            ? System.Drawing.Color.FromArgb(dark ? 255 : 173, dark ? 186 : 102, dark ? 105 : 28)
-            : System.Drawing.Color.FromArgb(dark ? 105 : 0, dark ? 205 : 126, dark ? 183 : 111)))
+            ? System.Drawing.Color.FromArgb(dark ? 255 : 166, dark ? 190 : 96, dark ? 104 : 23)
+            : shape.Color))
         {
-            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            graphics.DrawRectangle(outline, 2, 8, 24, 16);
-            graphics.DrawLine(outline, 30, 13, 30, 19);
-            if (percent.HasValue && percent.Value > 0)
-                graphics.FillRectangle(fill, 5, 11, Math.Max(1, (int)Math.Round(18 * percent.Value / 100.0)), 10);
+            // Snap the four borders to device pixels so the terminal and body stay joined.
+            int left = Math.Max(1, size / 16);
+            int top = size / 4;
+            int width = size - 3 * left;
+            int height = size - 2 * top;
+            int stroke = Math.Max(1, size / 16);
+            int right = left + width;
+            graphics.FillRectangle(shape, left + stroke, top, width - 2 * stroke, stroke);
+            graphics.FillRectangle(shape, left + stroke, top + height - stroke, width - 2 * stroke, stroke);
+            graphics.FillRectangle(shape, left, top + stroke, stroke, height - 2 * stroke);
+            graphics.FillRectangle(shape, right - stroke, top + stroke, stroke, height - 2 * stroke);
+            int terminalHeight = Math.Max(2, height / 2);
+            graphics.FillRectangle(shape, right, top + (height - terminalHeight) / 2, stroke, terminalHeight);
+            int capacity = width - 4 * stroke;
+            if (percent.GetValueOrDefault() > 0)
+            {
+                int charge = Math.Max(1, (int)Math.Round(capacity * percent.Value / 100.0));
+                graphics.FillRectangle(fill, left + 2 * stroke, top + 2 * stroke, charge, height - 4 * stroke);
+            }
             else if (!percent.HasValue)
-                graphics.DrawLine(outline, 11, 16, 17, 16);
+            {
+                int dash = Math.Max(2, capacity / 3);
+                graphics.FillRectangle(shape, left + (width - dash) / 2, top + (height - stroke) / 2, dash, stroke);
+            }
 
             IntPtr handle = bitmap.GetHicon();
             try { using (Icon temporary = Icon.FromHandle(handle)) return (Icon)temporary.Clone(); }
