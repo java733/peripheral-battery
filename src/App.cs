@@ -123,6 +123,7 @@ internal sealed class BatteryTray : IDisposable
     private DateTime? updated;
     private Brush surface, card, ink, muted, border, accent, warning;
     private Forms.Screen screen;
+    private bool? trayDark;
 
     internal BatteryTray()
     {
@@ -143,8 +144,13 @@ internal sealed class BatteryTray : IDisposable
             WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = System.Windows.Media.Brushes.Transparent,
             ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Topmost = true
         };
-        panel.Deactivated += delegate { panel.Hide(); };
-        panel.PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Escape) panel.Hide(); };
+        using (var themeStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("PanelStyles.xaml"))
+            panel.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(themeStream));
+        panel.Deactivated += delegate
+        {
+            if (panel.IsVisible && !HasOpenSelector(panel)) panel.Hide();
+        };
+        panel.PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Escape && !HasOpenSelector(panel)) panel.Hide(); };
         panel.SizeChanged += delegate { if (panel.IsVisible) Position(); };
 
         var menu = new Forms.ContextMenuStrip();
@@ -166,12 +172,26 @@ internal sealed class BatteryTray : IDisposable
         panel.Dispatcher.BeginInvoke(new Action(async delegate { await Refresh(); }));
     }
 
+    private static bool HasOpenSelector(DependencyObject control)
+    {
+        var selector = control as ComboBox;
+        if (selector != null && selector.IsDropDownOpen) return true;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(control); i++)
+            if (HasOpenSelector(VisualTreeHelper.GetChild(control, i))) return true;
+        return false;
+    }
+
     internal void Show()
     {
         screen = Forms.Screen.PrimaryScreen;
         settings = false;
         Render();
-        panel.Show();
+        if (!panel.IsVisible)
+        {
+            panel.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(
+                0, 1, TimeSpan.FromMilliseconds(140)));
+            panel.Show();
+        }
         Position();
         panel.Activate();
     }
@@ -229,7 +249,9 @@ internal sealed class BatteryTray : IDisposable
         var lowest = devices.Where(device => device.Percent.HasValue)
             .OrderBy(device => device.Percent.Value).FirstOrDefault();
         bool low = devices.Any(device => device.Valid && device.Low(threshold));
-        Icon next = DrawBattery(lowest == null ? null : lowest.Percent, low);
+        bool dark = UsesDarkTheme("SystemUsesLightTheme");
+        trayDark = dark;
+        Icon next = DrawBattery(lowest == null ? null : lowest.Percent, low, dark);
         tray.Icon = next;
         if (batteryIcon != null) batteryIcon.Dispose();
         batteryIcon = next;
@@ -238,23 +260,23 @@ internal sealed class BatteryTray : IDisposable
         tray.Text = tooltip.Length <= 63 ? tooltip : tooltip.Substring(0, 63);
     }
 
-    private static Icon DrawBattery(int? percent, bool low)
+    private static Icon DrawBattery(int? percent, bool low, bool dark)
     {
         using (var bitmap = new Bitmap(32, 32))
         using (var graphics = Graphics.FromImage(bitmap))
-        using (var outline = new System.Drawing.Pen(System.Drawing.Color.FromArgb(38, 53, 58), 2))
-        using (var shell = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(239, 247, 245)))
+        using (var outline = new System.Drawing.Pen(dark ? System.Drawing.Color.FromArgb(235, 243, 241)
+            : System.Drawing.Color.FromArgb(39, 54, 54), 2.5f))
         using (var fill = new System.Drawing.SolidBrush(low
-            ? System.Drawing.Color.FromArgb(202, 104, 12) : System.Drawing.Color.FromArgb(0, 136, 113)))
+            ? System.Drawing.Color.FromArgb(dark ? 255 : 173, dark ? 186 : 102, dark ? 105 : 28)
+            : System.Drawing.Color.FromArgb(dark ? 105 : 0, dark ? 205 : 126, dark ? 183 : 111)))
         {
-            graphics.FillRectangle(shell, 2, 7, 25, 18);
-            graphics.FillRectangle(shell, 27, 12, 4, 8);
-            graphics.DrawRectangle(outline, 2, 7, 25, 18);
-            graphics.DrawLine(outline, 30, 12, 30, 20);
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.DrawRectangle(outline, 2, 8, 24, 16);
+            graphics.DrawLine(outline, 30, 13, 30, 19);
             if (percent.HasValue && percent.Value > 0)
-                graphics.FillRectangle(fill, 5, 10, Math.Max(1, (int)Math.Round(20 * percent.Value / 100.0)), 12);
+                graphics.FillRectangle(fill, 5, 11, Math.Max(1, (int)Math.Round(18 * percent.Value / 100.0)), 10);
             else if (!percent.HasValue)
-                graphics.DrawLine(outline, 11, 16, 18, 16);
+                graphics.DrawLine(outline, 11, 16, 17, 16);
 
             IntPtr handle = bitmap.GetHicon();
             try { using (Icon temporary = Icon.FromHandle(handle)) return (Icon)temporary.Clone(); }
@@ -268,10 +290,15 @@ internal sealed class BatteryTray : IDisposable
     private static Brush Paint(string hex)
     { return new SolidColorBrush((Color)System.Windows.Media.ColorConverter.ConvertFromString(hex)); }
 
+    private static bool UsesDarkTheme(string name)
+    {
+        return Convert.ToInt32(Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", name, 1) ?? 1) == 0;
+    }
+
     private void Theme()
     {
-        bool dark = Convert.ToInt32(Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) ?? 1) == 0;
+        bool dark = UsesDarkTheme("AppsUseLightTheme");
         surface = Paint(dark ? "#171E23" : "#F6F9F8");
         card = Paint(dark ? "#212A30" : "#FFFFFF");
         ink = Paint(dark ? "#EFF5F4" : "#192827");
@@ -279,6 +306,14 @@ internal sealed class BatteryTray : IDisposable
         border = Paint(dark ? "#354348" : "#D8E5E1");
         accent = Paint(dark ? "#75D3BF" : "#007D6E");
         warning = Paint(dark ? "#FFC47D" : "#975000");
+        panel.Resources["InkBrush"] = ink;
+        panel.Resources["MutedBrush"] = muted;
+        panel.Resources["SurfaceBrush"] = surface;
+        panel.Resources["CardBrush"] = card;
+        panel.Resources["LineBrush"] = border;
+        panel.Resources["AccentBrush"] = accent;
+        panel.Resources["HoverBrush"] = Paint(dark ? "#2B383B" : "#E9F0EE");
+        if (trayDark != UsesDarkTheme("SystemUsesLightTheme")) UpdateTrayIcon();
     }
 
     private static TextBlock Text(string value, double size, Brush color, bool bold = false)
@@ -290,8 +325,31 @@ internal sealed class BatteryTray : IDisposable
     private Button ActionButton(string label, RoutedEventHandler click)
     {
         var button = new Button { Content = label, Foreground = ink, Background = card, BorderBrush = border,
-            Padding = new Thickness(9, 4, 9, 4), Cursor = Cursors.Hand };
+            Padding = new Thickness(8, 5, 8, 5), MinHeight = 32, Cursor = Cursors.Hand };
         button.Click += click;
+        return button;
+    }
+
+    private Button IconButton(string label, string drawing, RoutedEventHandler click, bool rotate = false)
+    {
+        var icon = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(drawing), Stroke = muted, StrokeThickness = 1.45,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round, Width = 15, Height = 15, Stretch = Stretch.Uniform
+        };
+        if (rotate)
+        {
+            var spin = new RotateTransform();
+            icon.RenderTransform = spin;
+            icon.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
+            spin.BeginAnimation(RotateTransform.AngleProperty, new System.Windows.Media.Animation.DoubleAnimation(
+                0, 360, TimeSpan.FromMilliseconds(950)) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
+        }
+        var button = ActionButton(label, click);
+        button.Content = icon;
+        button.ToolTip = label;
+        AutomationProperties.SetName(button, label);
         return button;
     }
 
@@ -310,7 +368,7 @@ internal sealed class BatteryTray : IDisposable
         var container = new DockPanel();
         var heading = Row(Text(settings ? "设置" : "设备电量", 23, ink, true),
             settings ? ActionButton("返回", delegate { settings = false; Render(); }) :
-            ActionButton(refreshing ? "读取中…" : "刷新", async delegate { await Refresh(); }));
+            IconButton(refreshing ? "读取中…" : "立即刷新", "M13,5 A5.7,5.7 0 1 0 13,11 M13,1 L13,5 9,5", async delegate { await Refresh(); }, refreshing));
         heading.Margin = new Thickness(0, 0, 0, 16);
         DockPanel.SetDock(heading, Dock.Top);
         container.Children.Add(heading);
@@ -321,7 +379,7 @@ internal sealed class BatteryTray : IDisposable
         {
             var footer = Row(Text(refreshing ? "正在读取设备…" : failed ? "刷新失败，请重试" :
                 updated.HasValue ? "上次刷新 " + updated.Value.ToString("HH:mm") : "等待首次刷新", 12, muted),
-                ActionButton("设置", delegate { settings = true; Render(); }));
+                IconButton("设置", "M1,4 L15,4 M1,8 L15,8 M1,12 L15,12 M5,2 L5,6 M11,6 L11,10 M7,10 L7,14", delegate { settings = true; Render(); }));
             footer.Margin = new Thickness(0, 10, 0, 0);
             DockPanel.SetDock(footer, Dock.Bottom);
             container.Children.Add(footer);
@@ -369,20 +427,20 @@ internal sealed class BatteryTray : IDisposable
             body.Children.Add(new ProgressBar { Value = device.Percent.Value, Maximum = 100, Height = 4,
                 Margin = new Thickness(0, 9, 0, 0), Foreground = tone, Background = border, BorderThickness = new Thickness(0) });
         return new Border { Child = body, Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 7),
-            Background = card, BorderBrush = border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) };
+            Background = card, BorderBrush = border, BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(11) };
     }
 
     private void BuildSettings(StackPanel rows)
     {
         AddToggle(rows, "低电量提醒", alerts, value => { alerts = value; Save(); });
-        var selector = new ComboBox { MinWidth = 60 };
+        var selector = new ComboBox { MinWidth = 82 };
         selector.ItemsSource = Enumerable.Range(5, 46).ToArray();
         selector.SelectedItem = threshold; AutomationProperties.SetName(selector, "低电量提醒阈值");
         selector.SelectionChanged += delegate { if (selector.SelectedItem is int) { threshold = (int)selector.SelectedItem; Save(); UpdateTrayIcon(); } };
         var limit = Row(Text("提醒阈值 (%)", 14, ink), selector);
         limit.Margin = new Thickness(0, 8, 0, 14);
         rows.Children.Add(limit);
-        var interval = new ComboBox { ItemsSource = RefreshIntervals, SelectedItem = refreshMinutes, MinWidth = 60 };
+        var interval = new ComboBox { ItemsSource = RefreshIntervals, SelectedItem = refreshMinutes, MinWidth = 82 };
         AutomationProperties.SetName(interval, "自动刷新间隔（分钟）");
         interval.SelectionChanged += delegate
         {
@@ -409,7 +467,7 @@ internal sealed class BatteryTray : IDisposable
 
     private void AddToggle(StackPanel rows, string label, bool current, Action<bool> change)
     {
-        var check = new CheckBox { Content = label, Foreground = ink, IsChecked = current, Margin = new Thickness(0, 5, 0, 5) };
+        var check = new CheckBox { Content = label, Foreground = ink, FontSize = 14, Cursor = Cursors.Hand, IsChecked = current, Margin = new Thickness(0, 5, 0, 5) };
         check.Checked += delegate { change(true); };
         check.Unchecked += delegate { change(false); };
         rows.Children.Add(check);
