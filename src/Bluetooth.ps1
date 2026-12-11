@@ -1,4 +1,46 @@
 $ErrorActionPreference = 'Stop'
+function Write-Reading($id, $name, $percent, $kind) {
+    $encodedId = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($id))
+    $encodedName = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($name))
+    Write-Output "$encodedId|$encodedName|$percent|$kind"
+}
+
+# Windows stores Classic Bluetooth battery data on some Hands-Free profiles.
+$classicBattery = @{}
+try {
+    $nodes = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object {
+        $_.InstanceId -match '^BTHENUM\\(?:DEV_|\{000011(?:08|0B|1E|1F)-)'
+    })
+    $audioNames = @{}
+    $byAddress = @{}
+    foreach ($node in $nodes) {
+        if ($node.InstanceId -notmatch '([0-9A-F]{12})(?:_C[0-9A-F]{8})?$') { continue }
+        $address = $Matches[1].ToUpperInvariant()
+        if (!$byAddress.ContainsKey($address)) { $byAddress[$address] = @() }
+        $byAddress[$address] += $node
+        if ($node.InstanceId -notlike 'BTHENUM\DEV_*' -and $node.FriendlyName -and !$audioNames.ContainsKey($address)) {
+            $audioNames[$address] = $node.FriendlyName -replace '\s+Hands-Free(?: AG)?$', ''
+        }
+    }
+    foreach ($address in $audioNames.Keys) {
+        $group = $byAddress[$address]
+        $root = $group | Where-Object { $_.InstanceId -like 'BTHENUM\DEV_*' -and $_.FriendlyName } | Select-Object -First 1
+        $name = if ($root) { $root.FriendlyName } else { $audioNames[$address] }
+        $percent = ''
+        $sources = $group | Sort-Object { if ($_.InstanceId -match '^BTHENUM\\\{000011(?:1E|1F|08)-') { 0 } else { 1 } }
+        foreach ($node in $sources) {
+            $property = Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue
+            [int]$level = 0
+            if ($property -and [int]::TryParse([string]$property.Data, [ref]$level) -and $level -ge 0 -and $level -le 100) {
+                $percent = [string]$level
+                break
+            }
+        }
+        $classicBattery[$address] = [pscustomobject]@{ Name = $name; Percent = $percent }
+    }
+} catch {}
+
+try {
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
 $null = [Windows.Devices.Bluetooth.BluetoothLEDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
@@ -18,7 +60,11 @@ $properties = [string[]]@('System.Devices.Aep.Bluetooth.Le.Appearance.Category')
 $devices = Await ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector, $properties)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
 foreach ($device in $devices) {
     $category = $device.Properties[$properties[0]]
-    if ($category -ne 15 -and $device.Name -notmatch 'mouse|keyboard|鼠标|键盘|M650|A98') { continue }
+    $isAudio = $device.Name -match 'headset|headphones|earbuds|耳机|(?:WH|WF)-1000XM\d'
+    if (!$isAudio -and $category -ne 15 -and $device.Name -notmatch 'mouse|keyboard|鼠标|键盘|M650|A98') { continue }
+    $match = [regex]::Match($device.Id, '(?i)(?<address>[0-9A-F]{2}(?::[0-9A-F]{2}){5})$')
+    $address = if ($match.Success) { $match.Groups['address'].Value.Replace(':','').ToUpperInvariant() }
+    if ($address -and $classicBattery.ContainsKey($address) -and $classicBattery[$address].Percent -ne '') { continue }
     $percent = ''
     $ble = $null
     try {
@@ -39,7 +85,16 @@ foreach ($device in $devices) {
             }
         }
     } catch {} finally { if ($ble) { $ble.Dispose() } }
-    $name = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($device.Name))
-    $id = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($device.Id))
-    Write-Output "$id|$name|$percent"
+    if ($address -and $classicBattery.ContainsKey($address)) {
+        if ($percent -ne '') { $classicBattery[$address].Percent = $percent }
+    } else {
+        $kind = if ($isAudio) { 'audio' } else { 'device' }
+        Write-Reading $device.Id $device.Name $percent $kind
+    }
+}
+} finally {
+    foreach ($address in $classicBattery.Keys) {
+        $headset = $classicBattery[$address]
+        Write-Reading "classic:$address" $headset.Name $headset.Percent 'audio'
+    }
 }

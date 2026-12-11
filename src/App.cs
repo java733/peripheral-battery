@@ -90,10 +90,10 @@ internal static class Program
                 foreach (string line in stdout.Result.Split('\n'))
                 {
                     string[] parts = line.Trim().Split('|');
-                    if (parts.Length != 3) continue;
+                    if (parts.Length != 4) continue;
                     string name = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
                     int percent;
-                    readings.Add(new Reading("ble:" + parts[0], name, "蓝牙", "设备",
+                    readings.Add(new Reading("bluetooth:" + parts[0], name, "蓝牙", parts[3] == "audio" ? "耳机" : "设备",
                         int.TryParse(parts[2], out percent) && percent >= 0 && percent <= 100 ? (int?)percent : null, "电量不可用"));
                 }
             }
@@ -271,35 +271,43 @@ internal sealed class BatteryTray : IDisposable
             ? System.Drawing.Color.FromArgb(dark ? 255 : 166, dark ? 190 : 96, dark ? 104 : 23)
             : shape.Color))
         {
-            // Snap the four borders to device pixels so the terminal and body stay joined.
-            int left = Math.Max(1, size / 16);
-            int top = size / 4;
-            int width = size - 3 * left;
-            int height = size - 2 * top;
-            int stroke = Math.Max(1, size / 16);
-            int right = left + width;
-            graphics.FillRectangle(shape, left + stroke, top, width - 2 * stroke, stroke);
-            graphics.FillRectangle(shape, left + stroke, top + height - stroke, width - 2 * stroke, stroke);
-            graphics.FillRectangle(shape, left, top + stroke, stroke, height - 2 * stroke);
-            graphics.FillRectangle(shape, right - stroke, top + stroke, stroke, height - 2 * stroke);
-            int terminalHeight = Math.Max(2, height / 2);
-            graphics.FillRectangle(shape, right, top + (height - terminalHeight) / 2, stroke, terminalHeight);
-            int capacity = width - 4 * stroke;
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.ScaleTransform(size / 16f, size / 16f);
+            using (var border = new System.Drawing.Pen(shape, 1.25f))
+            using (var body = RoundedShape(1.35f, 4.15f, 11.5f, 7.7f, 1.9f))
+                graphics.DrawPath(border, body);
+
+            using (var terminal = RoundedShape(12.5f, 6.25f, 2.45f, 3.5f, 0.85f))
+                graphics.FillPath(shape, terminal);
+
             if (percent.GetValueOrDefault() > 0)
             {
-                int charge = Math.Max(1, (int)Math.Round(capacity * percent.Value / 100.0));
-                graphics.FillRectangle(fill, left + 2 * stroke, top + 2 * stroke, charge, height - 4 * stroke);
+                float width = Math.Max(1.05f, 8.3f * percent.Value / 100);
+                using (var charge = RoundedShape(2.95f, 5.8f, width, 4.4f, 0.85f))
+                    graphics.FillPath(fill, charge);
             }
             else if (!percent.HasValue)
             {
-                int dash = Math.Max(2, capacity / 3);
-                graphics.FillRectangle(shape, left + (width - dash) / 2, top + (height - stroke) / 2, dash, stroke);
+                using (var dash = RoundedShape(5.3f, 7.45f, 3.6f, 1.1f, 0.55f))
+                    graphics.FillPath(shape, dash);
             }
 
             IntPtr handle = bitmap.GetHicon();
             try { using (Icon temporary = Icon.FromHandle(handle)) return (Icon)temporary.Clone(); }
             finally { DestroyIcon(handle); }
         }
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedShape(float x, float y, float width, float height, float radius)
+    {
+        float arc = Math.Min(2 * radius, Math.Min(width, height));
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(x, y, arc, arc, 180, 90);
+        path.AddArc(x + width - arc, y, arc, arc, 270, 90);
+        path.AddArc(x + width - arc, y + height - arc, arc, arc, 0, 90);
+        path.AddArc(x, y + height - arc, arc, arc, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -430,6 +438,7 @@ internal sealed class BatteryTray : IDisposable
         {
             Data = Geometry.Parse(device.Kind == "鼠标"
                 ? "M7,2 C3,2 2,5 2,8 L2,12 C2,15 4,17 7,17 C10,17 12,15 12,12 L12,8 C12,5 11,2 7,2 M7,3 L7,8"
+                : device.Kind == "耳机" ? "M2,11 L2,8 A6,6 0 0 1 14,8 L14,11 M2,10 L5,10 L5,15 L2,15 Z M11,10 L14,10 L14,15 L11,15 Z"
                 : "M2,4 L16,4 L16,14 L2,14 Z M4,7 L6,7 M8,7 L10,7 M12,7 L14,7 M4,10 L6,10 M8,10 L14,10"),
             Stroke = muted, StrokeThickness = 1.25, Width = 16, Height = 17, Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0)
