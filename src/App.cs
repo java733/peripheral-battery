@@ -410,9 +410,7 @@ internal sealed class BatteryTray : IDisposable
             DockPanel.SetDock(footer, Dock.Bottom);
             container.Children.Add(footer);
 
-            var live = new HashSet<string>(devices.Select(device => device.Id));
-            foreach (var device in devices) rows.Children.Add(Card(device, false));
-            foreach (var device in history.Values.Where(item => !live.Contains(item.Id))) rows.Children.Add(Card(device, true));
+            foreach (var device in devices) rows.Children.Add(Card(device));
             if (rows.Children.Count == 0)
                 rows.Children.Add(new TextBlock { Text = refreshing ? "正在查找无线设备…" : "当前未识别到支持的无线设备。", Foreground = muted,
                     TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) });
@@ -423,11 +421,11 @@ internal sealed class BatteryTray : IDisposable
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 13, ShadowDepth = 1, Opacity = 0.25 } };
     }
 
-    private Border Card(Reading device, bool missing)
+    private Border Card(Reading device)
     {
         Reading last;
         history.TryGetValue(device.Id, out last);
-        bool current = !missing && device.Valid;
+        bool current = device.Valid;
         string value = current ? device.Value : last == null ? "电量不可用" : "上次 " + last.Value;
         Brush tone = current ? (device.Low(threshold) ? warning : accent) : muted;
         var body = new StackPanel();
@@ -447,8 +445,7 @@ internal sealed class BatteryTray : IDisposable
         body.Children.Add(Row(content, Text(value, current ? 20 : 12, tone, true)));
         string detail = device.Transport + (device.Kind == "设备" ? "" : "  ·  " + device.Kind);
         if (current && device.Low(threshold)) detail += "  ·  电量低";
-        if (!current && last != null) detail += "  ·  " + last.Time.ToString("MM-dd HH:mm");
-        if (missing) detail += "  ·  暂未响应";
+        if (!current && last != null) detail += "  ·  暂未响应 · " + last.Time.ToString("MM-dd HH:mm");
         body.Children.Add(Text(detail, 12, muted));
         if (current && device.Percent.HasValue)
             body.Children.Add(new ProgressBar { Value = device.Percent.Value, Maximum = 100, Height = 4,

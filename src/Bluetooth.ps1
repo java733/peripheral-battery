@@ -5,17 +5,47 @@ function Write-Reading($id, $name, $percent, $kind) {
     Write-Output "$encodedId|$encodedName|$percent|$kind"
 }
 
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.BluetoothDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.BluetoothLEDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceService,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+function Await($operation, [type]$type) {
+    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
+    if (!$task.Wait(2000)) { $operation.Cancel(); throw 'Timeout' }
+    return ,$task.Result
+}
+function ConnectedEndpoints($selector, [string[]]$properties) {
+    $kind = [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint
+    $operation = [Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector, $properties, $kind)
+    return ,(Await $operation ([Windows.Devices.Enumeration.DeviceInformationCollection]))
+}
+
 # Windows stores Classic Bluetooth battery data on some Hands-Free profiles.
 $classicBattery = @{}
 try {
-    $nodes = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object {
+    $selector = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromConnectionStatus(
+        [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Connected)
+    $classicEndpoints = ConnectedEndpoints $selector @('System.Devices.Aep.DeviceAddress')
+    $connected = @{}
+    foreach ($endpoint in $classicEndpoints) {
+        $address = ([string]$endpoint.Properties['System.Devices.Aep.DeviceAddress']).Replace(':', '').ToUpperInvariant()
+        if ($address -match '^[0-9A-F]{12}$') { $connected[$address] = $true }
+    }
+    $nodes = if ($connected.Count -gt 0) { @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object {
         $_.InstanceId -match '^BTHENUM\\(?:DEV_|\{000011(?:08|0B|1E|1F)-)'
-    })
+    }) }
     $audioNames = @{}
     $byAddress = @{}
     foreach ($node in $nodes) {
         if ($node.InstanceId -notmatch '([0-9A-F]{12})(?:_C[0-9A-F]{8})?$') { continue }
         $address = $Matches[1].ToUpperInvariant()
+        if (!$connected.ContainsKey($address)) { continue }
         if (!$byAddress.ContainsKey($address)) { $byAddress[$address] = @() }
         $byAddress[$address] += $node
         if ($node.InstanceId -notlike 'BTHENUM\DEV_*' -and $node.FriendlyName -and !$audioNames.ContainsKey($address)) {
@@ -41,57 +71,44 @@ try {
 } catch {}
 
 try {
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.BluetoothLEDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceService,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
-$null = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]
-$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-} | Select-Object -First 1
-function Await($operation, [type]$type) {
-    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
-    if (!$task.Wait(2000)) { $operation.Cancel(); throw 'Timeout' }
-    return ,$task.Result
-}
-$selector = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromPairingState($true)
-$properties = [string[]]@('System.Devices.Aep.Bluetooth.Le.Appearance.Category')
-$devices = Await ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector, $properties)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
-foreach ($device in $devices) {
-    $category = $device.Properties[$properties[0]]
-    $isAudio = $device.Name -match 'headset|headphones|earbuds|耳机|(?:WH|WF)-1000XM\d'
-    if (!$isAudio -and $category -ne 15 -and $device.Name -notmatch 'mouse|keyboard|鼠标|键盘|M650|A98') { continue }
-    $match = [regex]::Match($device.Id, '(?i)(?<address>[0-9A-F]{2}(?::[0-9A-F]{2}){5})$')
-    $address = if ($match.Success) { $match.Groups['address'].Value.Replace(':','').ToUpperInvariant() }
-    if ($address -and $classicBattery.ContainsKey($address) -and $classicBattery[$address].Percent -ne '') { continue }
-    $percent = ''
-    $ble = $null
-    try {
-        $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($device.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-        if ($ble) {
-            $services = Await ($ble.GetGattServicesForUuidAsync([guid]'0000180f-0000-1000-8000-00805f9b34fb')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-            foreach ($service in $services.Services) {
-                try {
-                    $chars = Await ($service.GetCharacteristicsForUuidAsync([guid]'00002a19-0000-1000-8000-00805f9b34fb')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-                    foreach ($char in $chars.Characteristics) {
-                        $value = Await ($char.ReadValueAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-                        if ($value.Status -eq 'Success' -and $value.Value.Length -eq 1) {
-                            $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($value.Value)
-                            try { $byte = $reader.ReadByte(); if ($byte -le 100) { $percent = [string]$byte } } finally { $reader.Dispose() }
+    $selector = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromConnectionStatus(
+        [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Connected)
+    $properties = [string[]]@('System.Devices.Aep.Bluetooth.Le.Appearance.Category')
+    $devices = ConnectedEndpoints $selector $properties
+    foreach ($device in $devices) {
+        $category = $device.Properties[$properties[0]]
+        $isAudio = $device.Name -match 'headset|headphones|earbuds|耳机|(?:WH|WF)-1000XM\d'
+        if (!$isAudio -and $category -ne 15 -and $device.Name -notmatch 'mouse|keyboard|鼠标|键盘|M650|A98') { continue }
+        $match = [regex]::Match($device.Id, '(?i)(?<address>[0-9A-F]{2}(?::[0-9A-F]{2}){5})$')
+        $address = if ($match.Success) { $match.Groups['address'].Value.Replace(':','').ToUpperInvariant() }
+        if ($address -and $classicBattery.ContainsKey($address) -and $classicBattery[$address].Percent -ne '') { continue }
+        $percent = ''
+        $ble = $null
+        try {
+            $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($device.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
+            if ($ble) {
+                $services = Await ($ble.GetGattServicesForUuidAsync([guid]'0000180f-0000-1000-8000-00805f9b34fb')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+                foreach ($service in $services.Services) {
+                    try {
+                        $chars = Await ($service.GetCharacteristicsForUuidAsync([guid]'00002a19-0000-1000-8000-00805f9b34fb')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+                        foreach ($char in $chars.Characteristics) {
+                            $value = Await ($char.ReadValueAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+                            if ($value.Status -eq 'Success' -and $value.Value.Length -eq 1) {
+                                $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($value.Value)
+                                try { $byte = $reader.ReadByte(); if ($byte -le 100) { $percent = [string]$byte } } finally { $reader.Dispose() }
+                            }
                         }
-                    }
-                } finally { $service.Dispose() }
+                    } finally { $service.Dispose() }
+                }
             }
+        } catch {} finally { if ($ble) { $ble.Dispose() } }
+        if ($address -and $classicBattery.ContainsKey($address)) {
+            if ($percent -ne '') { $classicBattery[$address].Percent = $percent }
+        } else {
+            $kind = if ($isAudio) { 'audio' } else { 'device' }
+            Write-Reading $device.Id $device.Name $percent $kind
         }
-    } catch {} finally { if ($ble) { $ble.Dispose() } }
-    if ($address -and $classicBattery.ContainsKey($address)) {
-        if ($percent -ne '') { $classicBattery[$address].Percent = $percent }
-    } else {
-        $kind = if ($isAudio) { 'audio' } else { 'device' }
-        Write-Reading $device.Id $device.Name $percent $kind
     }
-}
 } finally {
     foreach ($address in $classicBattery.Keys) {
         $headset = $classicBattery[$address]
