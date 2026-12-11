@@ -45,11 +45,27 @@ internal static class Program
             return;
         }
         bool first;
+        using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PeripheralBattery.Show"))
         using (var mutex = new Mutex(true, @"Local\PeripheralBattery", out first))
         {
-            if (!first) return;
+            bool silent = args.Contains("--background");
+            if (!first)
+            {
+                if (!silent) activate.Set();
+                return;
+            }
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            using (var tray = new BatteryTray()) app.Run();
+            using (var tray = new BatteryTray())
+            {
+                var registration = ThreadPool.RegisterWaitForSingleObject(activate,
+                    delegate { app.Dispatcher.BeginInvoke(new Action(tray.Show)); }, null, Timeout.Infinite, false);
+                try
+                {
+                    if (!silent) app.Dispatcher.BeginInvoke(new Action(tray.Show));
+                    app.Run();
+                }
+                finally { registration.Unregister(null); }
+            }
         }
     }
 
@@ -94,6 +110,7 @@ internal sealed class BatteryTray : IDisposable
     private const string Preferences = @"Software\PeripheralBattery";
     private const string Startup = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private readonly Forms.NotifyIcon tray;
+    private Icon batteryIcon;
     private readonly DispatcherTimer timer;
     private readonly Window panel;
     private readonly Dictionary<string, Reading> history = new Dictionary<string, Reading>();
@@ -131,7 +148,8 @@ internal sealed class BatteryTray : IDisposable
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("退出", null, delegate { Application.Current.Shutdown(); });
 
-        tray = new Forms.NotifyIcon { Icon = SystemIcons.Application, Text = "设备电量", ContextMenuStrip = menu, Visible = true };
+        tray = new Forms.NotifyIcon { Text = "设备电量", ContextMenuStrip = menu, Visible = true };
+        UpdateTrayIcon();
         tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e)
         {
             if (e.Button != Forms.MouseButtons.Left) return;
@@ -143,9 +161,9 @@ internal sealed class BatteryTray : IDisposable
         panel.Dispatcher.BeginInvoke(new Action(async delegate { await Refresh(); }));
     }
 
-    private void Show()
+    internal void Show()
     {
-        screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
+        screen = Forms.Screen.PrimaryScreen;
         settings = false;
         Render();
         panel.Show();
@@ -191,6 +209,7 @@ internal sealed class BatteryTray : IDisposable
                     tray.ShowBalloonTip(5000, "外设电量低", device.Name + " · " + device.Value, Forms.ToolTipIcon.Warning);
             }
             updated = DateTime.Now;
+            UpdateTrayIcon();
         }
         catch (Exception) { failed = true; }
         finally
@@ -199,6 +218,47 @@ internal sealed class BatteryTray : IDisposable
             if (panel.IsVisible && !settings) Render();
         }
     }
+
+    private void UpdateTrayIcon()
+    {
+        var lowest = devices.Where(device => device.Percent.HasValue)
+            .OrderBy(device => device.Percent.Value).FirstOrDefault();
+        bool low = devices.Any(device => device.Valid && device.Low(threshold));
+        Icon next = DrawBattery(lowest == null ? null : lowest.Percent, low);
+        tray.Icon = next;
+        if (batteryIcon != null) batteryIcon.Dispose();
+        batteryIcon = next;
+        string tooltip = lowest != null ? "设备电量 · 最低 " + lowest.Value + " · " + lowest.Name
+            : low ? "设备电量 · 有设备电量低" : "设备电量 · 暂无百分比";
+        tray.Text = tooltip.Length <= 63 ? tooltip : tooltip.Substring(0, 63);
+    }
+
+    private static Icon DrawBattery(int? percent, bool low)
+    {
+        using (var bitmap = new Bitmap(32, 32))
+        using (var graphics = Graphics.FromImage(bitmap))
+        using (var outline = new System.Drawing.Pen(System.Drawing.Color.FromArgb(38, 53, 58), 2))
+        using (var shell = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(239, 247, 245)))
+        using (var fill = new System.Drawing.SolidBrush(low
+            ? System.Drawing.Color.FromArgb(202, 104, 12) : System.Drawing.Color.FromArgb(0, 136, 113)))
+        {
+            graphics.FillRectangle(shell, 2, 7, 25, 18);
+            graphics.FillRectangle(shell, 27, 12, 4, 8);
+            graphics.DrawRectangle(outline, 2, 7, 25, 18);
+            graphics.DrawLine(outline, 30, 12, 30, 20);
+            if (percent.HasValue && percent.Value > 0)
+                graphics.FillRectangle(fill, 5, 10, Math.Max(1, (int)Math.Round(20 * percent.Value / 100.0)), 12);
+            else if (!percent.HasValue)
+                graphics.DrawLine(outline, 11, 16, 18, 16);
+
+            IntPtr handle = bitmap.GetHicon();
+            try { using (Icon temporary = Icon.FromHandle(handle)) return (Icon)temporary.Clone(); }
+            finally { DestroyIcon(handle); }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr icon);
 
     private static Brush Paint(string hex)
     { return new SolidColorBrush((Color)System.Windows.Media.ColorConverter.ConvertFromString(hex)); }
@@ -313,7 +373,7 @@ internal sealed class BatteryTray : IDisposable
         var selector = new ComboBox { MinWidth = 60 };
         selector.ItemsSource = Enumerable.Range(5, 46).ToArray();
         selector.SelectedItem = threshold; AutomationProperties.SetName(selector, "低电量提醒阈值");
-        selector.SelectionChanged += delegate { if (selector.SelectedItem is int) { threshold = (int)selector.SelectedItem; Save(); } };
+        selector.SelectionChanged += delegate { if (selector.SelectedItem is int) { threshold = (int)selector.SelectedItem; Save(); UpdateTrayIcon(); } };
         var limit = Row(Text("提醒阈值 (%)", 14, ink), selector);
         limit.Margin = new Thickness(0, 8, 0, 14);
         rows.Children.Add(limit);
@@ -321,7 +381,7 @@ internal sealed class BatteryTray : IDisposable
         {
             using (var key = Registry.CurrentUser.CreateSubKey(Startup))
             {
-                if (value) key.SetValue("PeripheralBattery", "\"" + Assembly.GetExecutingAssembly().Location + "\"");
+                if (value) key.SetValue("PeripheralBattery", "\"" + Assembly.GetExecutingAssembly().Location + "\" --background");
                 else key.DeleteValue("PeripheralBattery", false);
             }
             autostart = value;
@@ -348,5 +408,6 @@ internal sealed class BatteryTray : IDisposable
         tray.Visible = false;
         tray.ContextMenuStrip.Dispose();
         tray.Dispose();
+        if (batteryIcon != null) batteryIcon.Dispose();
     }
 }
