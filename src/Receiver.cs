@@ -129,9 +129,70 @@ internal static class Receiver
              (response[2] == 0x8f && response[3] == 0x83 && response[4] == 0xb5)));
         return reply != null && reply[2] == 0x83 ? reply : null;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XInputState
+    {
+        public uint PacketNumber;
+        public ushort Buttons;
+        public byte LeftTrigger, RightTrigger;
+        public short LeftX, LeftY, RightX, RightY;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XInputBattery
+    {
+        public byte Type, Level;
+    }
+
+    [DllImport("xinput1_4.dll")] private static extern uint XInputGetState(uint index, out XInputState state);
+    [DllImport("xinput1_4.dll")] private static extern uint XInputGetBatteryInformation(uint index, byte deviceType, out XInputBattery battery);
+
+    private static IEnumerable<Reading> ScanXInput()
+    {
+        for (uint index = 0; index < 4; index++)
+        {
+            XInputState state;
+            if (XInputGetState(index, out state) != 0) continue;
+
+            XInputBattery battery;
+            string status = "电量不可用";
+            if (XInputGetBatteryInformation(index, 0, out battery) == 0 &&
+                (battery.Type == 2 || battery.Type == 3))
+            {
+                switch (battery.Level)
+                {
+                    case 0: status = "极低"; break;
+                    case 1: status = "低"; break;
+                    case 2: status = "正常"; break;
+                    case 3: status = "满"; break;
+                }
+            }
+
+            yield return new Reading("xinput:" + index, "XInput 手柄 " + (index + 1),
+                "XInput", "手柄", null, status);
+        }
+    }
+
+    private static bool IsGameController(SafeFileHandle handle)
+    {
+        IntPtr preparsed;
+        if (!HidD_GetPreparsedData(handle, out preparsed)) return false;
+        try
+        {
+            var caps = new byte[64];
+            if (HidP_GetCaps(preparsed, caps) != 0x00110000 || BitConverter.ToUInt16(caps, 2) != 1)
+                return false;
+
+            ushort usage = BitConverter.ToUInt16(caps, 0);
+            return usage == 4 || usage == 5; // Generic Desktop joystick or game pad.
+        }
+        finally { HidD_FreePreparsedData(preparsed); }
+    }
+
     internal static IEnumerable<Reading> Scan()
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Reading reading in ScanXInput()) yield return reading;
         var paths = Paths().ToArray();
         foreach (string path in paths)
         {
@@ -152,9 +213,22 @@ internal static class Receiver
             if (lower.Contains("bthenum") || lower.Contains("bthle")) continue;
             using (var handle = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
             {
+                if (handle.IsInvalid) continue;
                 byte[] data = new byte[256];
-                if (handle.IsInvalid || !HidD_GetProductString(handle, data, data.Length)) continue;
-                string name = System.Text.Encoding.Unicode.GetString(data).TrimEnd('\0');
+                string name = HidD_GetProductString(handle, data, data.Length)
+                    ? System.Text.Encoding.Unicode.GetString(data).TrimEnd('\0')
+                    : null;
+
+                // XUSB also exposes a legacy HID interface, identified by IG_.
+                if (lower.Contains("&ig_")) continue;
+                if (IsGameController(handle))
+                {
+                    yield return new Reading(path, string.IsNullOrWhiteSpace(name) ? "HID 游戏手柄" : name,
+                        "USB HID", "手柄", null, "电量不可用");
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(name)) continue;
                 if ((name.IndexOf("dareu", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      name.IndexOf("a98", StringComparison.OrdinalIgnoreCase) >= 0) && seen.Add(name))
                     yield return new Reading("usb:" + name, name, "USB 接收器", "键盘", null, "电量不可用");
