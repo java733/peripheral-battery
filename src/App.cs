@@ -437,6 +437,7 @@ internal sealed class BatteryTray : IDisposable
             Data = Geometry.Parse(device.Kind == "鼠标"
                 ? "M7,2 C3,2 2,5 2,8 L2,12 C2,15 4,17 7,17 C10,17 12,15 12,12 L12,8 C12,5 11,2 7,2 M7,3 L7,8"
                 : device.Kind == "耳机" ? "M2,11 L2,8 A6,6 0 0 1 14,8 L14,11 M2,10 L5,10 L5,15 L2,15 Z M11,10 L14,10 L14,15 L11,15 Z"
+                : device.Kind == "手柄" ? "M5,5 L13,5 Q16,5 17,12 Q17,15 14,14 L11,12 L7,12 L4,14 Q1,15 1,12 Q2,5 5,5 Z M4,9 L8,9 M6,7 L6,11 M12,8 L12.5,8 M14,10 L14.5,10"
                 : "M2,4 L16,4 L16,14 L2,14 Z M4,7 L6,7 M8,7 L10,7 M12,7 L14,7 M4,10 L6,10 M8,10 L14,10"),
             Stroke = muted, StrokeThickness = 1.25, Width = 16, Height = 17, Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0)

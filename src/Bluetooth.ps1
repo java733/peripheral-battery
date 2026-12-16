@@ -23,7 +23,20 @@ function Await($operation, [type]$type) {
 function ConnectedEndpoints($selector, [string[]]$properties) {
     $kind = [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint
     $operation = [Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector, $properties, $kind)
-    return ,(Await $operation ([Windows.Devices.Enumeration.DeviceInformationCollection]))
+    Await $operation ([Windows.Devices.Enumeration.DeviceInformationCollection])
+}
+
+function Get-EndpointAddress($endpoint) {
+    $reported = $endpoint.Properties['System.Devices.Aep.DeviceAddress']
+    if ($reported) {
+        $address = ([string]$reported).Replace(':', '').ToUpperInvariant()
+        if ($address -match '^[0-9A-F]{12}$') { return $address }
+    }
+
+    # Some connected endpoints omit the requested property but include the remote address in the ID.
+    if ($endpoint.Id -match '((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$') {
+        return $Matches[1].Replace(':', '').ToUpperInvariant()
+    }
 }
 
 # Windows stores Classic Bluetooth battery data on some Hands-Free profiles.
@@ -34,7 +47,7 @@ try {
     $classicEndpoints = ConnectedEndpoints $selector @('System.Devices.Aep.DeviceAddress')
     $connected = @{}
     foreach ($endpoint in $classicEndpoints) {
-        $address = ([string]$endpoint.Properties['System.Devices.Aep.DeviceAddress']).Replace(':', '').ToUpperInvariant()
+        $address = Get-EndpointAddress $endpoint
         if ($address -match '^[0-9A-F]{12}$') { $connected[$address] = $true }
     }
     $nodes = if ($connected.Count -gt 0) { @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object {
@@ -73,14 +86,13 @@ try {
 try {
     $selector = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromConnectionStatus(
         [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Connected)
-    $properties = [string[]]@('System.Devices.Aep.Bluetooth.Le.Appearance.Category')
+    $properties = [string[]]@('System.Devices.Aep.Bluetooth.Le.Appearance.Category', 'System.Devices.Aep.DeviceAddress')
     $devices = ConnectedEndpoints $selector $properties
     foreach ($device in $devices) {
         $category = $device.Properties[$properties[0]]
         $isAudio = $device.Name -match 'headset|headphones|earbuds|耳机|(?:WH|WF)-1000XM\d'
         if (!$isAudio -and $category -ne 15 -and $device.Name -notmatch 'mouse|keyboard|鼠标|键盘|M650|A98') { continue }
-        $match = [regex]::Match($device.Id, '(?i)(?<address>[0-9A-F]{2}(?::[0-9A-F]{2}){5})$')
-        $address = if ($match.Success) { $match.Groups['address'].Value.Replace(':','').ToUpperInvariant() }
+        $address = Get-EndpointAddress $device
         if ($address -and $classicBattery.ContainsKey($address) -and $classicBattery[$address].Percent -ne '') { continue }
         $percent = ''
         $ble = $null
